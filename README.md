@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # SGEMM from scratch on an RTX 4050 Laptop GPU
 
 Hand-written CUDA SGEMM (C = A x B, FP32, square matrices), built up one optimization at a time and measured against cuBLAS. The structure follows Simon Boehm's worklog ("How to Optimize a CUDA Matmul Kernel for cuBLAS-like Performance"). Every kernel here was written and measured independently on one laptop GPU, and the later kernels were chosen from profiler findings on the earlier ones.
@@ -238,6 +237,3 @@ His repo targets Linux. To build the `sgemm` target on Windows with CUDA 13.4 an
 - Tensor-core version (WMMA) in FP16 or TF32, compared against cuBLAS in the same precision.
 - Fused epilogue (bias + activation) and rectangular shapes from real LLMs (for example M = 4096, K = 4096, N = 14336, and skinny M = 16) next to square ones.
 - Triton version for comparison.
-=======
-# CUDA-GEMM-Kernels
->>>>>>> 079daafbd469c0033913dffe4c3f5a506de36fe4
