@@ -11,8 +11,8 @@ Hand-written CUDA SGEMM (C = A x B, FP32, square matrices), built up one optimiz
 | 3 | Shared-memory tiling | `3_sharedmem_gemm.cu` | 951.3 | 13.0% | 1.14x |
 | 4 | 1D blocktiling | `4_1D_Tiling_gemm.cu` | 2,799.3 | 38.3% | 2.94x |
 | 5 | 2D blocktiling | `5_2D_Tiling_gemm.cu` | 4,170.1 | 57.1% | 1.49x |
-| 6 | Vectorized memory access | `6_vectorized_gemm.cu` | 6,045.8 | 82.8% | 1.45x |
-| - | cuBLAS (`cublasSgemm`) | `cublas_bench.cu` | 7,305.0 | 100% | - |
+| 6 | Vectorized memory access | `6_Vectorized_gemm.cu` | 6,045.8 | 82.8% | 1.45x |
+| - | cuBLAS (`cublasSgemm`) | `cublas_gemm.cu` | 7,305.0 | 100% | - |
 
 ## Hardware and toolchain
 
@@ -33,7 +33,7 @@ Hand-written CUDA SGEMM (C = A x B, FP32, square matrices), built up one optimiz
 - **Timing:** `cudaEvent`, warmup launch(es), then the average over repeated launches (10 for the kernels, 20 for cuBLAS at N >= 2048). Kernel time only, no host-device copies.
 - **GFLOPS** = 2 * N^3 / time.
 - **Build:** `nvcc -arch=native -O3 -Xptxas -v <file>.cu -o <name>.exe` (`-lcublas` for the cuBLAS benchmark). Kernel 3 uses `#define TILE`; the headline result is `TILE 16`.
-- **cuBLAS reference:** `cublas_bench.cu` calls `cublasSgemm` (default math mode) with the same inputs, timing method, and correctness check as Kernels 3-6: 18.814 ms, 7,305.0 GFLOPS at N = 4096, `Check OK`. An earlier cuBLAS measurement from a separate program with random inputs gave 7,387 to 7,460 GFLOPS (1 to 2% higher); I use the same-input number.
+- **cuBLAS reference:** `cublas_gemm.cu` calls `cublasSgemm` (default math mode) with the same inputs, timing method, and correctness check as Kernels 3-6: 18.814 ms, 7,305.0 GFLOPS at N = 4096, `Check OK`. An earlier cuBLAS measurement from a separate program with random inputs gave 7,387 to 7,460 GFLOPS (1 to 2% higher); I use the same-input number.
 - **Run-to-run noise:** about 1%, since laptop clocks drift.
 - **Inputs and correctness check differ between kernels** (see Limitations):
   - Kernels 1-2: constant inputs (A = 1, B = 2); check is `C[0] == 2N`.
@@ -170,8 +170,33 @@ Same 128x128 tile, BK = 8, and 8x8 patch per thread as Kernel 5. The changes tar
 Note: the N = 1024 cuBLAS number was only measured with the earlier random-input program (6,679 GFLOPS, which would give 76%); it has not been re-measured with the same-input benchmark.
 
 - **1.45x Kernel 5 and about 59x the naive kernel at N = 4096**; cuBLAS is now 1.21x faster.
-- Boehm's equivalent step on his A6000 (Kernel 5 to 6: 15,971.7 to 18,237.3 GFLOPS, about 1.14x) was smaller. A plausible reason for the larger gain here is that the Kernel 5 profile showed the shared-memory pipeline as the limiter, with the bank conflicts that the transposed tile removes. This is a hypothesis; Kernel 6 has not been profiled yet.
+- Boehm's equivalent step on his A6000 (Kernel 5 to 6: 15,971.7 to 18,237.3 GFLOPS, about 1.14x) was smaller. A plausible reason for the larger gain here is that the Kernel 5 profile showed the shared-memory pipeline as the limiter, with the bank conflicts that the transposed tile removes. The profile below shows higher measured throughput, but it does not isolate how much each change contributed.
 - Correctness: 25 sampled elements exact at N = 1024 and N = 4096.
+
+### Kernel 6: Nsight Compute profile (N = 4096, one launch)
+
+Full text output: `k6_details.txt`.
+
+| Metric | Kernel 5 | Kernel 6 |
+|---|---|---|
+| Kernel duration | 34.14 ms | 22.73 ms |
+| Registers per thread | 96 | 117 (0 spills) |
+| Theoretical / achieved occupancy | 33.33% / 33.05% | 33.33% / 33.05% |
+| L1/TEX throughput | 75.6% | 76.6% |
+| L2 throughput | 12% | 15% |
+| DRAM throughput | 17% | 26% |
+| Issue slots busy | 47% | 57% |
+| FMA pipe (share of cycles) | 39% | 50.5% |
+| Warp cycles per issued instruction | 8.25 | 6.91 |
+| Shared-load bank conflicts (average) | 3.2-way | 5.0-way |
+| Bytes used per 32-byte sector, global stores | 4 | 16 |
+
+- L1/shared memory is still the most utilized unit. DRAM is far from its peak.
+- Shared loads still conflict: 40% of shared-load wavefronts are excess. Nsight estimates up to 31% speedup.
+- Shared stores have 2.4-way conflicts (estimate: up to 26%). Likely cause (not verified in Source Counters): the scalar writes into the transposed `As`.
+- Nsight still flags global stores (estimate: up to 38%), but excessive global sectors are only 2% of the total.
+- Occupancy is still limited by registers (2 blocks per SM).
+- Nsight's estimates overlap and cannot be added.
 
 ## Results at other sizes
 
@@ -198,7 +223,7 @@ Per-multiply-add figures are derived from the loop structure, not measured. Regi
 | 3. Shared memory (16x16) | 16x16 | 256 | 1 | 37 | 2 KB | 100% | 2 | 0.125 |
 | 4. 1D blocktiling | 64x64 | 512 | 8 | 52 | 4 KB | 67% | 1.125 | 0.031 |
 | 5. 2D blocktiling | 128x128 | 256 | 64 | 96 | 8 KB | 33% | 0.25 (about 16 scalar reads per K step) | 0.016 |
-| 6. Vectorized | 128x128 | 256 | 64 | not recorded | 8 KB | not recorded | 0.25 (4 vector loads per K step) | 0.016 |
+| 6. Vectorized | 128x128 | 256 | 64 | 117 | 8 KB | 33% | 0.25 (4 vector loads per K step) | 0.016 |
 
 Each step trades more registers per thread (and lower occupancy) for more data reuse per loaded value, and Kernel 6 keeps Kernel 5's reuse while issuing fewer, wider memory instructions.
 
@@ -226,13 +251,13 @@ His repo targets Linux. To build the `sgemm` target on Windows with CUDA 13.4 an
 - Correctness checks differ between kernels: Kernels 1-2 only check `C[0]`; Kernels 3-6 check 25 sampled elements, not the full matrix.
 - Edge sizes (N not a multiple of the tile size) were tested for Kernels 4 and 5 (N = 100, 1000), but not yet for Kernel 6, and its scalar fallback path (n not a multiple of 4) has not been run.
 - Kernels 1-2 used constant inputs and Kernels 3-6 plus cuBLAS use the varying pattern. Laptop power and clocks can depend on input values, so speedups across that boundary (Kernel 2 to 3 in particular) need a same-input re-measurement, and the percent-of-cuBLAS for Kernels 1-2 compares different inputs.
-- Registers, spills, and theoretical occupancy have not been recorded for Kernel 6, and Kernel 6 has not been profiled with Nsight Compute. All explanations of why it is faster are hypotheses.
+- The Kernel 6 profile does not separate the effect of each of its changes.
 - Percent-of-peak figures use an estimated sustained clock; occupancy figures are theoretical (computed from registers per thread and thread slots), not measured.
 - One machine only; absolute numbers will differ on other GPUs.
 
 ## Next
 
-- Run Kernel 6 at N = 100, 129, 130, 1000; record registers and spills; profile with Nsight Compute and compare bank conflicts, stalls, and store efficiency against the Kernel 5 profile.
+- Run Kernel 6 at N = 100, 129, 130, 1000; reduce the remaining shared-memory bank conflicts.
 - Autotune tile and thread-patch sizes (`BM`, `BN`, `BK`, `TM`, `TN`) and add warptiling (Boehm reached 84.8% and 93.7% of his cuBLAS with these steps).
 - Tensor-core version (WMMA) in FP16 or TF32, compared against cuBLAS in the same precision.
 - Fused epilogue (bias + activation) and rectangular shapes from real LLMs (for example M = 4096, K = 4096, N = 14336, and skinny M = 16) next to square ones.
